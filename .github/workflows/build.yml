@@ -100,8 +100,17 @@ jobs:
               lab=re.search(r'<application[^>]*android:label="([^"]*)"', o, re.S)
               if lab:
                   n=re.sub(r'(<application[^>]*?android:label=")[^"]*"', lambda m: m.group(1)+lab.group(1)+'"', n, count=1, flags=re.S)
+              na=re.search(r'android:networkSecurityConfig="[^"]*"', o)
+              if na and 'networkSecurityConfig' not in n:
+                  n=n.replace('<application', '<application '+na.group(0),1)
+              open(new,'w').write(n)
+          # selalu izinkan http:// (WebView/API non-SSL), supaya tidak ERR_CLEARTEXT_NOT_PERMITTED
+          n=open(new).read()
+          if 'usesCleartextTraffic' not in n:
+              n=n.replace('<application', '<application android:usesCleartextTraffic="true"',1)
               open(new,'w').write(n)
           PY
+          cp -r /tmp/android_old/app/src/main/res/xml android/app/src/main/res/ 2>/dev/null || true
           cp -r /tmp/android_old/app/src/main/res/mipmap-* android/app/src/main/res/ 2>/dev/null || true
           cp /tmp/android_old/app/google-services.json android/app/ 2>/dev/null || true
           if [ -n "$APPID" ]; then
