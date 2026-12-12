@@ -61,6 +61,58 @@ jobs:
           cd "$PROJECT_DIR"
           flutter pub get
 
+      - name: Migrasi Android v1 ke v2 (kalau perlu)
+        run: |
+          cd "$PROJECT_DIR"
+          MF=android/app/src/main/AndroidManifest.xml
+          if [ -f "$MF" ] && grep -q "flutterEmbedding" "$MF"; then
+            echo "Android embedding v2 sudah OK, lewati migrasi"; exit 0
+          fi
+          echo "Android v1 / folder android tidak ada -> buat ulang scaffold android"
+
+          # simpan applicationId lama
+          APPID=""
+          if [ -f "$MF" ]; then APPID=$(grep -o 'package="[^"]*"' "$MF" | head -1 | cut -d'"' -f2 || true); fi
+          for g in android/app/build.gradle android/app/build.gradle.kts; do
+            if [ -f "$g" ]; then
+              X=$(grep -oE 'applicationId[ =]*"[^"]+"' "$g" | head -1 | grep -oE '"[^"]+"' | tr -d '"' || true)
+              [ -n "$X" ] && APPID="$X"
+            fi
+          done
+          echo "applicationId lama: ${APPID:-<tidak ada>}"
+
+          [ -d android ] && mv android /tmp/android_old
+          NAME=$(grep -m1 '^name:' pubspec.yaml | awk '{print $2}')
+          flutter create --platforms=android --project-name "$NAME" .
+
+          # kembalikan permission, label, icon, google-services dari android lama
+          python3 - <<'PY'
+          import re, os
+          old='/tmp/android_old/app/src/main/AndroidManifest.xml'
+          new='android/app/src/main/AndroidManifest.xml'
+          if os.path.exists(old):
+              o=open(old).read(); n=open(new).read()
+              items=re.findall(r'<uses-(?:permission|feature)[^>]*/>', o)
+              add=''
+              for it in items:
+                  m=re.search(r'android:name="([^"]+)"', it)
+                  if m and m.group(1) not in n:
+                      add+='    '+it+'\n'
+              n=n.replace('<application', add+'    <application',1)
+              lab=re.search(r'<application[^>]*android:label="([^"]*)"', o, re.S)
+              if lab:
+                  n=re.sub(r'(<application[^>]*?android:label=")[^"]*"', lambda m: m.group(1)+lab.group(1)+'"', n, count=1, flags=re.S)
+              open(new,'w').write(n)
+          PY
+          cp -r /tmp/android_old/app/src/main/res/mipmap-* android/app/src/main/res/ 2>/dev/null || true
+          cp /tmp/android_old/app/google-services.json android/app/ 2>/dev/null || true
+          if [ -n "$APPID" ]; then
+            for g in android/app/build.gradle android/app/build.gradle.kts; do
+              [ -f "$g" ] && sed -i -E "s|applicationId[ =]*\"[^\"]+\"|applicationId = \"$APPID\"|" "$g"
+            done
+          fi
+          grep -n "applicationId" android/app/build.gradle* || true
+
       - name: Build APK
         run: |
           cd "$PROJECT_DIR"
