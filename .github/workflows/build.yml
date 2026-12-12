@@ -1,0 +1,147 @@
+name: Build APK (Flutter ZIP)
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: "URL asset ZIP project (dari bot)"
+        required: true
+      tag:
+        description: "Tag release tempat ZIP diupload"
+        required: true
+      build_type:
+        description: "release atau debug"
+        required: true
+        default: "release"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Download ZIP project
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          ZIP_URL: ${{ inputs.zip_url }}
+        run: |
+          set -e
+          mkdir -p work && cd work
+          # Release dibuat sebagai draft, jadi ambil lewat API pakai token (lebih andal dari URL publik)
+          ASSET_ID=$(gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq ".[] | select(.tag_name==\"$TAG\") | .assets[0].id" | head -n1)
+          if [ -n "$ASSET_ID" ]; then
+            gh api -H "Accept: application/octet-stream" \
+              "repos/${{ github.repository }}/releases/assets/$ASSET_ID" > project.zip
+          else
+            echo "Asset tidak ketemu via API, coba ZIP_URL"
+            curl -fL -H "Authorization: Bearer $GH_TOKEN" "$ZIP_URL" -o project.zip
+          fi
+          unzip -q project.zip -d src
+          # cari pubspec.yaml (project bisa ada di dalam subfolder)
+          PUB=$(find src -name pubspec.yaml -not -path "*/.*" -not -path "*/ios/*" | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+          [ -z "$PUB" ] && { echo "pubspec.yaml tidak ditemukan di ZIP"; exit 1; }
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/work/$(dirname "$PUB")" >> $GITHUB_ENV
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get
+        run: |
+          cd "$PROJECT_DIR"
+          flutter pub get
+
+      - name: Perbarui folder android (anti error v1 embedding)
+        run: |
+          cd "$PROJECT_DIR"
+          MF=android/app/src/main/AndroidManifest.xml
+          # Selalu buat ulang scaffold android (MainActivity & gradle lama sering ikut bikin error v1)
+          echo "Membuat ulang scaffold android supaya cocok dengan Flutter terbaru"
+
+          # simpan applicationId lama
+          APPID=""
+          if [ -f "$MF" ]; then APPID=$(grep -o 'package="[^"]*"' "$MF" | head -1 | cut -d'"' -f2 || true); fi
+          for g in android/app/build.gradle android/app/build.gradle.kts; do
+            if [ -f "$g" ]; then
+              X=$(grep -oE 'applicationId[ =]*"[^"]+"' "$g" | head -1 | grep -oE '"[^"]+"' | tr -d '"' || true)
+              [ -n "$X" ] && APPID="$X"
+            fi
+          done
+          echo "applicationId lama: ${APPID:-<tidak ada>}"
+
+          [ -d android ] && mv android /tmp/android_old
+          NAME=$(grep -m1 '^name:' pubspec.yaml | awk '{print $2}')
+          flutter create --platforms=android --project-name "$NAME" .
+
+          # kembalikan permission, label, icon, google-services dari android lama
+          python3 - <<'PY'
+          import re, os
+          old='/tmp/android_old/app/src/main/AndroidManifest.xml'
+          new='android/app/src/main/AndroidManifest.xml'
+          if os.path.exists(old):
+              o=open(old).read(); n=open(new).read()
+              items=re.findall(r'<uses-(?:permission|feature)[^>]*/>', o)
+              add=''
+              for it in items:
+                  m=re.search(r'android:name="([^"]+)"', it)
+                  if m and m.group(1) not in n:
+                      add+='    '+it+'\n'
+              n=n.replace('<application', add+'    <application',1)
+              lab=re.search(r'<application[^>]*android:label="([^"]*)"', o, re.S)
+              if lab:
+                  n=re.sub(r'(<application[^>]*?android:label=")[^"]*"', lambda m: m.group(1)+lab.group(1)+'"', n, count=1, flags=re.S)
+              open(new,'w').write(n)
+          PY
+          cp -r /tmp/android_old/app/src/main/res/mipmap-* android/app/src/main/res/ 2>/dev/null || true
+          cp /tmp/android_old/app/google-services.json android/app/ 2>/dev/null || true
+          if [ -n "$APPID" ]; then
+            for g in android/app/build.gradle android/app/build.gradle.kts; do
+              [ -f "$g" ] && sed -i -E "s|applicationId[ =]*\"[^\"]+\"|applicationId = \"$APPID\"|" "$g"
+            done
+          fi
+          grep -n "applicationId" android/app/build.gradle* || true
+
+      - name: Matikan lint (bug lint di runner bikin build crash)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/nolint.gradle <<'GRADLE'
+          allprojects {
+              tasks.configureEach { t ->
+                  if (t.name.startsWith("lintVital") || t.name.startsWith("lintAnalyze") || t.name == "lintRelease") {
+                      t.enabled = false
+                  }
+              }
+          }
+          GRADLE
+
+      - name: Build APK
+        run: |
+          cd "$PROJECT_DIR"
+          if [ "${{ inputs.build_type }}" = "debug" ]; then
+            flutter build apk --debug
+          else
+            flutter build apk --release
+          fi
+
+      - name: Kumpulkan APK
+        run: |
+          mkdir -p out
+          find "$PROJECT_DIR" -path "*build/app/outputs/flutter-apk/*.apk" -exec cp {} out/ \;
+          ls -la out
+          [ -n "$(ls out/*.apk 2>/dev/null)" ] || { echo "APK tidak ditemukan"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-build
+          path: out/*.apk
+          retention-days: 1
