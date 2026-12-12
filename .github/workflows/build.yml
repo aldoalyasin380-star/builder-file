@@ -61,14 +61,12 @@ jobs:
           cd "$PROJECT_DIR"
           flutter pub get
 
-      - name: Migrasi Android v1 ke v2 (kalau perlu)
+      - name: Perbarui folder android (anti error v1 embedding)
         run: |
           cd "$PROJECT_DIR"
           MF=android/app/src/main/AndroidManifest.xml
-          if [ -f "$MF" ] && grep -q "flutterEmbedding" "$MF"; then
-            echo "Android embedding v2 sudah OK, lewati migrasi"; exit 0
-          fi
-          echo "Android v1 / folder android tidak ada -> buat ulang scaffold android"
+          # Selalu buat ulang scaffold android (MainActivity & gradle lama sering ikut bikin error v1)
+          echo "Membuat ulang scaffold android supaya cocok dengan Flutter terbaru"
 
           # simpan applicationId lama
           APPID=""
